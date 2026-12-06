@@ -1648,9 +1648,11 @@ class ReportController {
         
         $events = $this->db->fetchAll($sql, [$year]);
         
-        // Per ogni evento, conta i volontari unici (da evento e interventi senza doppioni)
+        // Per ogni evento carica interventi interni e volontari intervenuti (senza doppioni)
         foreach ($events as &$event) {
-            $event['numero_volontari'] = $this->countUniqueVolunteersInEvent($event['id']);
+            $event['interventi'] = $this->getEventInterventionsForReport($event['id']);
+            $event['volontari'] = $this->getUniqueVolunteersInEvent($event['id']);
+            $event['numero_volontari'] = count($event['volontari']);
         }
         unset($event);
         
@@ -1660,16 +1662,44 @@ class ReportController {
     }
     
     /**
-     * Conta i volontari unici intervenuti in un evento
+     * Elenco degli interventi interni di un evento, ordinati cronologicamente
+     * 
+     * @param int $eventId ID dell'evento
+     * @return array
+     */
+    private function getEventInterventionsForReport($eventId) {
+        $sql = "SELECT 
+                    i.id,
+                    i.title as titolo,
+                    i.description as descrizione,
+                    i.start_time as data_ora_inizio,
+                    i.end_time as data_ora_fine,
+                    i.location as luogo,
+                    i.municipality as comune,
+                    (SELECT COUNT(DISTINCT im.member_id) FROM intervention_members im WHERE im.intervention_id = i.id) as numero_volontari
+                FROM interventions i
+                WHERE i.event_id = ?
+                ORDER BY i.start_time ASC, i.id ASC";
+        
+        return $this->db->fetchAll($sql, [$eventId]);
+    }
+    
+    /**
+     * Elenco dei volontari unici intervenuti in un evento
      * Include sia i partecipanti diretti all'evento che quelli negli interventi
      * senza doppioni
      * 
      * @param int $eventId ID dell'evento
-     * @return int Numero di volontari unici
+     * @return array Volontari (cognome, nome, matricola) ordinati per cognome
      */
-    private function countUniqueVolunteersInEvent($eventId) {
-        $sql = "SELECT COUNT(DISTINCT member_id) as count
-                FROM (
+    private function getUniqueVolunteersInEvent($eventId) {
+        $sql = "SELECT 
+                    m.id,
+                    m.last_name as cognome,
+                    m.first_name as nome,
+                    m.registration_number as matricola
+                FROM members m
+                WHERE m.id IN (
                     -- Partecipanti diretti all'evento
                     SELECT member_id FROM event_participants WHERE event_id = ?
                     UNION
@@ -1678,10 +1708,10 @@ class ReportController {
                     FROM intervention_members im
                     INNER JOIN interventions i ON im.intervention_id = i.id
                     WHERE i.event_id = ?
-                ) AS all_volunteers";
+                )
+                ORDER BY m.last_name ASC, m.first_name ASC, m.registration_number ASC";
         
-        $result = $this->db->fetchOne($sql, [$eventId, $eventId]);
-        return $result['count'] ?? 0;
+        return $this->db->fetchAll($sql, [$eventId, $eventId]);
     }
     
     /**
@@ -1795,6 +1825,7 @@ class ReportController {
                 table td {
                     padding: 6px 8px;
                     border-bottom: 1px solid #ddd;
+                    vertical-align: top;
                 }
                 table tr:nth-child(even) {
                     background-color: #f9f9f9;
@@ -1810,9 +1841,39 @@ class ReportController {
                     color: #666;
                     padding: 10px;
                 }
-                .event-description {
-                    max-width: 200px;
-                    word-wrap: break-word;
+                h3 {
+                    color: #003366;
+                    font-size: 10.5pt;
+                    margin-top: 10px;
+                    margin-bottom: 2px;
+                }
+                .event-block {
+                    margin-bottom: 25px;
+                    padding-bottom: 10px;
+                    border-bottom: 1px dashed #999;
+                }
+                .event-title {
+                    background-color: #e6eef7;
+                    color: #003366;
+                    font-size: 12pt;
+                    font-weight: bold;
+                    padding: 6px 8px;
+                    border-left: 4px solid #003366;
+                }
+                table.event-details td {
+                    vertical-align: top;
+                }
+                table.event-details td.label {
+                    width: 25%;
+                    font-weight: bold;
+                    color: #003366;
+                }
+                table.volunteers td {
+                    padding: 4px 6px;
+                }
+                .no-data-inline {
+                    font-style: italic;
+                    color: #666;
                 }
                 .page-break {
                     page-break-before: always;
@@ -1959,40 +2020,102 @@ class ReportController {
         $html .= '<div class="section">';
         
         if (!empty($data['eventi'])) {
-            $html .= '<table>';
-            $html .= '<thead><tr>';
-            $html .= '<th>Titolo</th>';
-            $html .= '<th>Data/Ora Inizio</th>';
-            $html .= '<th>Data/Ora Fine</th>';
-            $html .= '<th>Luogo</th>';
-            $html .= '<th>Tipo Evento</th>';
-            $html .= '<th style="width: 150px;">Descrizione</th>';
-            $html .= '<th style="text-align: center;">N. Interventi</th>';
-            $html .= '<th style="text-align: center;">N. Volontari</th>';
-            $html .= '</tr></thead>';
-            $html .= '<tbody>';
+            $formatDateTime = function ($value) {
+                return !empty($value) ? date('d/m/Y H:i', strtotime($value)) : '-';
+            };
+            $formatText = function ($value) {
+                $value = trim((string)($value ?? ''));
+                return $value !== '' ? nl2br(htmlspecialchars($value)) : '<span class="no-data-inline">Nessuna descrizione</span>';
+            };
             
+            $eventNumber = 0;
             foreach ($data['eventi'] as $evento) {
-                $html .= '<tr>';
-                $html .= '<td>' . htmlspecialchars($evento['titolo'] ?? '') . '</td>';
-                $html .= '<td>' . ($evento['data_ora_inizio'] ? date('d/m/Y H:i', strtotime($evento['data_ora_inizio'])) : '-') . '</td>';
-                $html .= '<td>' . ($evento['data_ora_fine'] ? date('d/m/Y H:i', strtotime($evento['data_ora_fine'])) : '-') . '</td>';
-                $html .= '<td>' . htmlspecialchars($evento['luogo'] ?? '-') . '</td>';
-                $html .= '<td>' . htmlspecialchars(ucfirst($evento['tipo_evento'] ?? '')) . '</td>';
+                $eventNumber++;
+                $interventi = $evento['interventi'] ?? [];
+                $volontari = $evento['volontari'] ?? [];
                 
-                // Descrizione troncata se troppo lunga
-                $descrizione = $evento['descrizione'] ?? '';
-                if (mb_strlen($descrizione, 'UTF-8') > 100) {
-                    $descrizione = mb_substr($descrizione, 0, 100, 'UTF-8') . '...';
+                $html .= '<div class="event-block">';
+                $html .= '<div class="event-title">' . $eventNumber . '. ' . htmlspecialchars($evento['titolo'] ?? '') . '</div>';
+                
+                // Dettagli evento
+                $html .= '<table class="event-details">';
+                $html .= '<tr><td class="label">Tipo Evento</td><td>' . htmlspecialchars(ucfirst($evento['tipo_evento'] ?? '')) . '</td></tr>';
+                $html .= '<tr><td class="label">Data/Ora Inizio</td><td>' . $formatDateTime($evento['data_ora_inizio'] ?? null) . '</td></tr>';
+                $html .= '<tr><td class="label">Data/Ora Fine</td><td>' . $formatDateTime($evento['data_ora_fine'] ?? null) . '</td></tr>';
+                $html .= '<tr><td class="label">Luogo</td><td>' . htmlspecialchars(!empty($evento['luogo']) ? $evento['luogo'] : '-') . '</td></tr>';
+                $html .= '<tr><td class="label">Descrizione</td><td>' . $formatText($evento['descrizione'] ?? '') . '</td></tr>';
+                $html .= '</table>';
+                
+                // Interventi interni
+                $html .= '<h3>Interventi (' . count($interventi) . ')</h3>';
+                if (!empty($interventi)) {
+                    $html .= '<table>';
+                    $html .= '<thead><tr>';
+                    $html .= '<th style="width: 4%;">#</th>';
+                    $html .= '<th style="width: 22%;">Titolo</th>';
+                    $html .= '<th style="width: 17%;">Inizio / Fine</th>';
+                    $html .= '<th style="width: 17%;">Luogo</th>';
+                    $html .= '<th style="width: 32%;">Descrizione</th>';
+                    $html .= '<th style="width: 8%; text-align: center;">N. Vol.</th>';
+                    $html .= '</tr></thead>';
+                    $html .= '<tbody>';
+                    
+                    $interventionNumber = 0;
+                    foreach ($interventi as $intervento) {
+                        $interventionNumber++;
+                        $luogo = trim(implode(' - ', array_filter([
+                            $intervento['luogo'] ?? '',
+                            $intervento['comune'] ?? ''
+                        ], function ($v) { return trim((string)$v) !== ''; })));
+                        
+                        $html .= '<tr>';
+                        $html .= '<td>' . $interventionNumber . '</td>';
+                        $html .= '<td>' . htmlspecialchars($intervento['titolo'] ?? '') . '</td>';
+                        $html .= '<td>' . $formatDateTime($intervento['data_ora_inizio'] ?? null) . '<br>' . $formatDateTime($intervento['data_ora_fine'] ?? null) . '</td>';
+                        $html .= '<td>' . htmlspecialchars($luogo !== '' ? $luogo : '-') . '</td>';
+                        $html .= '<td>' . $formatText($intervento['descrizione'] ?? '') . '</td>';
+                        $html .= '<td style="text-align: center;">' . intval($intervento['numero_volontari'] ?? 0) . '</td>';
+                        $html .= '</tr>';
+                    }
+                    
+                    $html .= '</tbody></table>';
+                } else {
+                    $html .= '<p class="no-data">Nessun intervento registrato per questo evento.</p>';
                 }
-                $html .= '<td class="event-description">' . htmlspecialchars($descrizione) . '</td>';
                 
-                $html .= '<td style="text-align: center;">' . intval($evento['numero_interventi'] ?? 0) . '</td>';
-                $html .= '<td style="text-align: center;">' . intval($evento['numero_volontari'] ?? 0) . '</td>';
-                $html .= '</tr>';
+                // Volontari intervenuti (evento + interventi, senza doppioni)
+                $html .= '<h3>Volontari Intervenuti (' . count($volontari) . ')</h3>';
+                if (!empty($volontari)) {
+                    $columns = 3;
+                    $html .= '<table class="volunteers">';
+                    $html .= '<thead><tr>';
+                    for ($c = 0; $c < $columns; $c++) {
+                        $html .= '<th style="width: 22%;">Cognome</th><th style="width: 11%;">Matricola</th>';
+                    }
+                    $html .= '</tr></thead>';
+                    $html .= '<tbody>';
+                    
+                    foreach (array_chunk($volontari, $columns) as $row) {
+                        $html .= '<tr>';
+                        for ($c = 0; $c < $columns; $c++) {
+                            if (isset($row[$c])) {
+                                $html .= '<td>' . htmlspecialchars($row[$c]['cognome'] ?? '') . '</td>';
+                                $html .= '<td>' . htmlspecialchars(!empty($row[$c]['matricola']) ? $row[$c]['matricola'] : '-') . '</td>';
+                            } else {
+                                $html .= '<td></td><td></td>';
+                            }
+                        }
+                        $html .= '</tr>';
+                    }
+                    
+                    $html .= '</tbody></table>';
+                } else {
+                    $html .= '<p class="no-data">Nessun volontario registrato per questo evento.</p>';
+                }
+                
+                $html .= '</div>';
             }
             
-            $html .= '</tbody></table>';
             $html .= '<p style="font-size: 9pt; color: #666;">Totale eventi: ' . count($data['eventi']) . '</p>';
         } else {
             $html .= '<p class="no-data">Nessun evento (emergenza o esercitazione) per l\'anno ' . $year . '</p>';
